@@ -1,47 +1,110 @@
-name: Build A137F Latest RKSU Kernel
+name: Build A13 U8 kernel with RKSU
 
 on:
   workflow_dispatch:
+    inputs:
+      ksu_ref:
+        description: "rksuorg/KernelSU ref (tag/branch/commit) for 4.19"
+        required: false
+        default: "main"
+  push:
+    branches: [main]
+
+env:
+  ARCH: arm64
+  KSU_REF: ${{ github.event.inputs.ksu_ref || 'main' }}
+  ZIP_NAME: physwizz_A137f-U-u8-rksu-kernel.zip   # must exist in repo root
+  GCC_PREFIX: toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
+  CLANG_BIN: toolchain/clang/host/linux-x86/clang-r383902/bin
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout kernel source
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          fetch-depth: 1
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
+            zip unzip curl git make python3 xz-utils
 
-      - name: Update RKSU to latest main branch
+      - name: Show what is already in the tree
         run: |
-          rm -rf KernelSU drivers/kernelsu
-          curl -LSs "https://githubusercontent.com" | bash -s main
+          echo "== drivers/kernelsu"; ls -la drivers/kernelsu 2>&1 | head -20 || true
+          echo "== hooks in drivers/Kconfig"; grep -n kernelsu drivers/Kconfig || echo "none"
+          echo "== hooks in drivers/Makefile"; grep -n kernelsu drivers/Makefile || echo "none"
 
-      - name: Enable KSU, Manual Hooks, and physwizz localversion
+      - name: Fetch KernelSU only if missing
         run: |
-          echo 'CONFIG_LOCALVERSION="-physwizz"' >> arch/arm64/configs/a13ve_defconfig
-          echo 'CONFIG_LOCALVERSION_AUTO=n' >> arch/arm64/configs/a13ve_defconfig
-          echo 'CONFIG_KSU=y' >> arch/arm64/configs/a13ve_defconfig
-          echo 'CONFIG_KSU_MANUAL_HOOK=y' >> arch/arm64/configs/a13ve_defconfig
+          if [ -f drivers/kernelsu/Kconfig ]; then
+            echo "KernelSU already in tree, not fetching"
+          else
+            echo "Fetching KernelSU ref: $KSU_REF"
+            curl -LSs "https://raw.githubusercontent.com/rksuorg/KernelSU/${KSU_REF}/kernel/setup.sh" | bash -s "$KSU_REF"
+          fi
+          test -f drivers/kernelsu/Kconfig || { echo "FAIL: drivers/kernelsu/Kconfig missing"; exit 1; }
 
-      - name: Fix permissions and compile kernel
+      - name: Ensure Kconfig and Makefile hooks
         run: |
-          chmod +x build_kernel.sh
-          chmod -R +x toolchain/
-          ./build_kernel.sh
+          if ! grep -q 'kernelsu/Kconfig' drivers/Kconfig; then
+            sed -i '$i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          fi
+          if ! grep -q 'kernelsu' drivers/Makefile; then
+            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          fi
+          grep -n kernelsu drivers/Kconfig drivers/Makefile
+          grep -rn "^config KSU" drivers/kernelsu/ || { echo "FAIL: no 'config KSU' symbol"; exit 1; }
 
-      - name: Verify KSU and localversion in compiled .config
+      - name: Configure and verify
         run: |
-          grep -E "CONFIG_LOCALVERSION|CONFIG_KSU" out/.config
+          make O=out ARCH=$ARCH a13ve_defconfig
+          scripts/config --file out/.config \
+            --enable KSU \
+            --enable KSU_MANUAL_HOOK \
+            --set-str LOCALVERSION "-physwizz" \
+            --disable LOCALVERSION_AUTO
+          make O=out ARCH=$ARCH olddefconfig
 
-      - name: Upload compiled kernel Image
+          echo "== verify"
+          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|LOCALVERSION)' out/.config || true
+          grep -q '^CONFIG_KSU=y' out/.config || {
+            echo "FAIL: CONFIG_KSU dropped. Check depends in drivers/kernelsu/Kconfig:"
+            grep -n -A6 '^config KSU' drivers/kernelsu/Kconfig || true
+            exit 1
+          }
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "FAIL: MANUAL_HOOK dropped"; exit 1; }
+          grep -q '^CONFIG_LOCALVERSION="-physwizz"' out/.config || { echo "FAIL: LOCALVERSION"; exit 1; }
+
+      - name: Compile kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/$CLANG_BIN:$PATH"
+          make O=out ARCH=$ARCH \
+            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE="$GITHUB_WORKSPACE/$GCC_PREFIX" \
+            -j$(nproc) Image
+          ls -lh out/arch/arm64/boot/Image
+          grep -c kernelsu out/.config >/dev/null  # sanity only
+
+      - name: Repack AnyKernel3 zip with new Image
+        run: |
+          test -f "$ZIP_NAME" || { echo "FAIL: $ZIP_NAME not in repo root"; exit 1; }
+          rm -rf pkg && mkdir pkg
+          unzip -q "$ZIP_NAME" -d pkg
+          cp out/arch/arm64/boot/Image pkg/Image
+          (cd pkg && zip -qr9 "$GITHUB_WORKSPACE/chatx-ksu-A13.zip" .)
+          ls -lh chatx-ksu-A13.zip
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-Latest-RKSU-Image
-          path: out/arch/arm64/boot/Image
+          name: kernel-ksu-a13
+          path: |
+            out/arch/arm64/boot/Image
+            chatx-ksu-A13.zip
+          retention-days: 7
