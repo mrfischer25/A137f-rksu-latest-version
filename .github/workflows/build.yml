@@ -1,4 +1,3 @@
-name: Build A13 U8 kernel with RKSU
 name: Build A137F RKSU Kernel
 
 on:
@@ -6,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout Fork
         uses: actions/checkout@v4
@@ -18,7 +17,7 @@ jobs:
 
       - name: Integrate Latest RKSU (rsuntk/KernelSU)
         run: |
-          curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh" | bash -s main
+          curl -LSs "https://githubusercontent.com" | bash -s main
 
       - name: Configure & Compile Using Repo Toolchains
         run: |
@@ -48,11 +47,10 @@ jobs:
           mkdir -p ak3_work
           unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
           cp out/arch/arm64/boot/Image ak3_work/Image
-          cd ak3_work && zip -r9 ../physwizz_A137f-U-u8-rksu-LATEST.zip *
+          cd ak3_work && zip -r9 ../A137F-RKSU.zip *
 
       - name: Upload Flashable Kernel Zip
         uses: actions/upload-artifact@v4
         with:
-          name: physwizz_A137f-U-u8-rksu-LATEST
-          path: physwizz_A137f-U-u8-rksu-
-          LATEST.zip
+          name: A137F-RKSU
+          path: A137F-RKSU.zip
