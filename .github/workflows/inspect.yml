@@ -1,0 +1,26 @@
+name: Inspect Working physwizz Image
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Fork
+        uses: actions/checkout@v4
+
+      - name: Extract Config and Strings from Working Zip
+        run: |
+          mkdir -p work
+          unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d work/
+          echo "=== ANYKERNEL.SH ==="
+          cat work/anykernel.sh
+          echo "=== KERNEL VERSION STRING ==="
+          strings work/Image | grep "Linux version 4.19"
+          echo "=== EXTRACT IKCONFIG ==="
+          chmod +x scripts/extract-ikconfig
+          ./scripts/extract-ikconfig work/Image > extracted_physwizz.config || true
+          ls -lh extracted_physwizz.config
+          grep -E "CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KPROBES|CONFIG_MTK_CONN|CONFIG_WLAN|CONFIG_SECURITY_SELINUX" extracted_physwizz.config || t
+          rue
