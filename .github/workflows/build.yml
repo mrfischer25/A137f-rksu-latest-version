@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
-            zip unzip curl git make python3 xz-utils
+            zip unzip curl git make python3 xz-utils binutils
 
       - name: Show what is already in the tree
         run: |
@@ -52,12 +52,10 @@ jobs:
 
       - name: Ensure Kconfig and Makefile hooks
         run: |
-          if ! grep -q 'kernelsu/Kconfig' drivers/Kconfig; then
-            sed -i '$i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-          fi
-          if ! grep -q 'kernelsu' drivers/Makefile; then
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'kernelsu' drivers/Makefile || \
             echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          fi
           grep -n kernelsu drivers/Kconfig drivers/Makefile
           grep -rn "^config KSU" drivers/kernelsu/ || { echo "FAIL: no 'config KSU' symbol"; exit 1; }
 
@@ -79,7 +77,7 @@ jobs:
           }
           grep -q '^CONFIG_LOCALVERSION="-physwizz"' out/.config || { echo "FAIL: LOCALVERSION"; exit 1; }
           grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config || { echo "FAIL: LSM hooks off"; exit 1; }
-          
+
       - name: Compile kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/$CLANG_BIN:$PATH"
@@ -88,7 +86,7 @@ jobs:
             CROSS_COMPILE="$GITHUB_WORKSPACE/$GCC_PREFIX" \
             -j$(nproc) Image
           ls -lh out/arch/arm64/boot/Image
-          grep -c kernelsu out/.config >/dev/null  # sanity only
+          echo "KSU strings in Image: $(strings out/arch/arm64/boot/Image | grep -ci ksu || true)"
 
       - name: Repack AnyKernel3 zip with new Image
         run: |
