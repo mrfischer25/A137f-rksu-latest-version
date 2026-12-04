@@ -1,0 +1,37 @@
+name: Build A137F Latest RKSU Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip
+
+      - name: Update RKSU to latest main branch
+        run: |
+          rm -rf KernelSU drivers/kernelsu
+          curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh" | bash -s main
+
+      - name: Fix permissions and compile kernel
+        run: |
+          chmod +x build_kernel.sh
+          chmod -R +x toolchain/
+          ./build_kernel.sh
+
+      - name: Upload compiled kernel Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: A137F-Latest-RKSU-Image
+          path: out/arch/arm64/boot/Image
+          
