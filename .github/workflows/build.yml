@@ -21,7 +21,7 @@ jobs:
       - name: Update RKSU to latest main branch
         run: |
           rm -rf KernelSU drivers/kernelsu
-          curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh" | bash -s main
+          curl -LSs "https://githubusercontent.com" | bash -s main
 
       - name: Fix permissions and compile kernel
         run: |
