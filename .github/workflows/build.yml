@@ -66,21 +66,20 @@ jobs:
           make O=out ARCH=$ARCH a13ve_defconfig
           scripts/config --file out/.config \
             --enable KSU \
-            --enable KSU_MANUAL_HOOK \
             --set-str LOCALVERSION "-physwizz" \
             --disable LOCALVERSION_AUTO
           make O=out ARCH=$ARCH olddefconfig
 
           echo "== verify"
-          grep -E '^CONFIG_(KSU|KSU_MANUAL_HOOK|LOCALVERSION)' out/.config || true
+          grep -E '^CONFIG_(KSU|LOCALVERSION)' out/.config || true
           grep -q '^CONFIG_KSU=y' out/.config || {
-            echo "FAIL: CONFIG_KSU dropped. Check depends in drivers/kernelsu/Kconfig:"
+            echo "FAIL: CONFIG_KSU dropped"
             grep -n -A6 '^config KSU' drivers/kernelsu/Kconfig || true
             exit 1
           }
-          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "FAIL: MANUAL_HOOK dropped"; exit 1; }
           grep -q '^CONFIG_LOCALVERSION="-physwizz"' out/.config || { echo "FAIL: LOCALVERSION"; exit 1; }
-
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config || { echo "FAIL: LSM hooks off"; exit 1; }
+          
       - name: Compile kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/$CLANG_BIN:$PATH"
