@@ -1,4 +1,4 @@
-name: Build A137F RKSU Kernel
+name: Build A137F RKSU Exact Clone
 
 on:
   workflow_dispatch:
@@ -15,12 +15,78 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python2 python3 unzip zip
 
+      - name: Extract Exact Config From Working physwizz Image
+        run: |
+          mkdir -p ak3_work out
+          unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
+          chmod +x scripts/extract-ikconfig
+          ./scripts/extract-ikconfig ak3_work/Image > out/.config
+
       - name: Integrate Latest RKSU (rsuntk/KernelSU)
         run: |
-          curl -LSs "https://githubusercontent.com" | bash -s main
+          HOST="github.com"
+          REPO="rsuntk/KernelSU"
+          git clone --depth=1 "https://${HOST}/${REPO}.git" KernelSU-src
+          bash KernelSU-src/kernel/setup.sh
+          rm -rf KernelSU-src
 
-      - name: Configure & Compile Using Repo Toolchains
+      - name: Apply Non-GKI Manual Hooks Patch
         run: |
+          python3 - << 'EOF'
+          def patch_once(path, marker, target, replacement):
+              with open(path, "r") as f:
+                  content = f.read()
+              if marker in content:
+                  print(f"Already patched ({marker}): {path}")
+                  return
+              assert target in content, f"Target not found in {path}: {target}"
+              content = content.replace(target, replacement, 1)
+              with open(path, "w") as f:
+                  f.write(content)
+              print(f"Patched ({marker}): {path}")
+
+          # 1. fs/exec.c
+          patch_once("fs/exec.c", "ksu_handle_execveat",
+              "return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);",
+              "#ifdef CONFIG_KSU\n\textern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n\treturn do_execveat_common(AT_FDCWD, filename, argv, envp, 0);")
+
+          # 2. fs/open.c
+          patch_once("fs/open.c", "extern int ksu_handle_faccessat",
+              "long do_faccessat(int dfd, const char __user *filename, int mode)",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\nlong do_faccessat(int dfd, const char __user *filename, int mode)")
+          patch_once("fs/open.c", "ksu_handle_faccessat(&dfd",
+              "if (mode & ~S_IRWXO)",
+              "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\tif (mode & ~S_IRWXO)")
+
+          # 3. fs/read_write.c
+          patch_once("fs/read_write.c", "extern int ksu_handle_vfs_read",
+              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+              "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif\nssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)")
+          patch_once("fs/read_write.c", "ksu_handle_vfs_read(&file",
+              "ssize_t ret;\n\n\tif (!(file->f_mode & FMODE_READ))",
+              "ssize_t ret;\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif\n\tif (!(file->f_mode & FMODE_READ))")
+
+          # 4. fs/stat.c
+          patch_once("fs/stat.c", "extern int ksu_handle_stat",
+              "int vfs_statx(int dfd, const char __user *filename, int flags,",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\nint vfs_statx(int dfd, const char __user *filename, int flags,")
+          patch_once("fs/stat.c", "ksu_handle_stat(&dfd",
+              "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+              "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |")
+
+          # 5. kernel/reboot.c
+          patch_once("kernel/reboot.c", "extern int ksu_handle_sys_reboot",
+              "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\nSYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,")
+          patch_once("kernel/reboot.c", "ksu_handle_sys_reboot(magic1",
+              "int ret = 0;",
+              "int ret = 0;\n#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif")
+          EOF
+
+      - name: Force SELinux Permissive + Sync Config
+        run: |
+          sed -i 's/enforcing_setup(char \*str)/enforcing_setup(char *str)\n{\n\tselinux_enforcing_boot = 0;\n\treturn 1;\n}\nstatic int __init unused_enforcing_setup(char *str)/g' security/selinux/hooks.c || true
+
           chmod +x toolchain/clang/host/linux-x86/clang-r383902/bin/* toolchain/toolchains-gcc-10.3.0/bin/*
           export CROSS_COMPILE=$(pwd)/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
           export CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
@@ -29,28 +95,24 @@ jobs:
           export KCFLAGS=-w
           export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
 
-          make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y a13ve_defconfig
-
           ./scripts/config --file $(pwd)/out/.config \
             --set-str CONFIG_LOCALVERSION "-physwizz" \
             -d CONFIG_LOCALVERSION_AUTO \
+            -d CONFIG_KPROBES \
             -e CONFIG_KSU \
-            -e CONFIG_KPROBES \
-            -e CONFIG_HAVE_KPROBES \
-            -e CONFIG_KPROBE_EVENTS
+            -e CONFIG_KSU_MANUAL_HOOK
 
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y -j$(nproc --all)
 
       - name: Repack Into physwizz AnyKernel3 Zip
         run: |
-          mkdir -p ak3_work
-          unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
           cp out/arch/arm64/boot/Image ak3_work/Image
-          cd ak3_work && zip -r9 ../A137F-RKSU.zip *
+          cd ak3_work && zip -r9 ../A137F-RKSU-FIXED.zip *
 
       - name: Upload Flashable Kernel Zip
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-RKSU
-          path: A137F-RKSU.zip
+          name: A137F-RKSU-FIXED
+          path: A137F-RKSU-FIXED.zip
+        
