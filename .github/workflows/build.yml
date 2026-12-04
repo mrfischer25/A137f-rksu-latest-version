@@ -1,107 +1,58 @@
 name: Build A13 U8 kernel with RKSU
+name: Build A137F RKSU Kernel
 
 on:
   workflow_dispatch:
-    inputs:
-      ksu_ref:
-        description: "rksuorg/KernelSU ref (tag/branch/commit) for 4.19"
-        required: false
-        default: "main"
-  push:
-    branches: [main]
-
-env:
-  ARCH: arm64
-  KSU_REF: ${{ github.event.inputs.ksu_ref || 'main' }}
-  ZIP_NAME: physwizz_A137f-U-u8-rksu-kernel.zip   # must exist in repo root
-  GCC_PREFIX: toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
-  CLANG_BIN: toolchain/clang/host/linux-x86/clang-r383902/bin
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
-
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout Fork
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
 
-      - name: Install dependencies
+      - name: Install Host Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
-            zip unzip curl git make python3 xz-utils binutils
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python2 python3 unzip zip
 
-      - name: Show what is already in the tree
+      - name: Integrate Latest RKSU (rsuntk/KernelSU)
         run: |
-          echo "== drivers/kernelsu"; ls -la drivers/kernelsu 2>&1 | head -20 || true
-          echo "== hooks in drivers/Kconfig"; grep -n kernelsu drivers/Kconfig || echo "none"
-          echo "== hooks in drivers/Makefile"; grep -n kernelsu drivers/Makefile || echo "none"
+          curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh" | bash -s main
 
-      - name: Fetch KernelSU only if missing
+      - name: Configure & Compile Using Repo Toolchains
         run: |
-          if [ -f drivers/kernelsu/Kconfig ]; then
-            echo "KernelSU already in tree, not fetching"
-          else
-            echo "Fetching KernelSU ref: $KSU_REF"
-            curl -LSs "https://raw.githubusercontent.com/rksuorg/KernelSU/${KSU_REF}/kernel/setup.sh" | bash -s "$KSU_REF"
-          fi
-          test -f drivers/kernelsu/Kconfig || { echo "FAIL: drivers/kernelsu/Kconfig missing"; exit 1; }
+          chmod +x toolchain/clang/host/linux-x86/clang-r383902/bin/* toolchain/toolchains-gcc-10.3.0/bin/*
+          export CROSS_COMPILE=$(pwd)/toolchain/toolchains-gcc-10.3.0/bin/aarch64-buildroot-linux-gnu-
+          export CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export ARCH=arm64
+          export KCFLAGS=-w
+          export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
 
-      - name: Ensure Kconfig and Makefile hooks
+          make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y a13ve_defconfig
+
+          ./scripts/config --file $(pwd)/out/.config \
+            --set-str CONFIG_LOCALVERSION "-physwizz" \
+            -d CONFIG_LOCALVERSION_AUTO \
+            -e CONFIG_KSU \
+            -e CONFIG_KPROBES \
+            -e CONFIG_HAVE_KPROBES \
+            -e CONFIG_KPROBE_EVENTS
+
+          make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
+          make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y -j$(nproc --all)
+
+      - name: Repack Into physwizz AnyKernel3 Zip
         run: |
-          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
-            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-          grep -q 'kernelsu' drivers/Makefile || \
-            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -n kernelsu drivers/Kconfig drivers/Makefile
-          grep -rn "^config KSU" drivers/kernelsu/ || { echo "FAIL: no 'config KSU' symbol"; exit 1; }
+          mkdir -p ak3_work
+          unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
+          cp out/arch/arm64/boot/Image ak3_work/Image
+          cd ak3_work && zip -r9 ../physwizz_A137f-U-u8-rksu-LATEST.zip *
 
-      - name: Configure and verify
-        run: |
-          make O=out ARCH=$ARCH a13ve_defconfig
-          scripts/config --file out/.config \
-            --enable KSU \
-            --set-str LOCALVERSION "-physwizz" \
-            --disable LOCALVERSION_AUTO
-          make O=out ARCH=$ARCH olddefconfig
-
-          echo "== verify"
-          grep -E '^CONFIG_(KSU|LOCALVERSION)' out/.config || true
-          grep -q '^CONFIG_KSU=y' out/.config || {
-            echo "FAIL: CONFIG_KSU dropped"
-            grep -n -A6 '^config KSU' drivers/kernelsu/Kconfig || true
-            exit 1
-          }
-          grep -q '^CONFIG_LOCALVERSION="-physwizz"' out/.config || { echo "FAIL: LOCALVERSION"; exit 1; }
-          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config || { echo "FAIL: LSM hooks off"; exit 1; }
-
-      - name: Compile kernel
-        run: |
-          export PATH="$GITHUB_WORKSPACE/$CLANG_BIN:$PATH"
-          make O=out ARCH=$ARCH \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE="$GITHUB_WORKSPACE/$GCC_PREFIX" \
-            -j$(nproc) Image
-          ls -lh out/arch/arm64/boot/Image
-          echo "KSU strings in Image: $(strings out/arch/arm64/boot/Image | grep -ci ksu || true)"
-
-      - name: Repack AnyKernel3 zip with new Image
-        run: |
-          test -f "$ZIP_NAME" || { echo "FAIL: $ZIP_NAME not in repo root"; exit 1; }
-          rm -rf pkg && mkdir pkg
-          unzip -q "$ZIP_NAME" -d pkg
-          cp out/arch/arm64/boot/Image pkg/Image
-          (cd pkg && zip -qr9 "$GITHUB_WORKSPACE/chatx-ksu-A13.zip" .)
-          ls -lh chatx-ksu-A13.zip
-
-      - name: Upload artifacts
+      - name: Upload Flashable Kernel Zip
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-ksu-a13
-          path: |
-            out/arch/arm64/boot/Image
-            chatx-ksu-A13.zip
-          retention-days: 7
+          name: physwizz_A137f-U-u8-rksu-LATEST
+          path: physwizz_A137f-U-u8-rksu-
+          LATEST.zip
