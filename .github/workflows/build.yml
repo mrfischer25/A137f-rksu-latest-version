@@ -58,15 +58,7 @@ jobs:
               "if (mode & ~S_IRWXO)",
               "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\tif (mode & ~S_IRWXO)")
 
-          # 3. fs/read_write.c
-          patch_once("fs/read_write.c", "extern int ksu_handle_vfs_read",
-              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
-              "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif\nssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)")
-          patch_once("fs/read_write.c", "ksu_handle_vfs_read(&file",
-              "ssize_t ret;\n\n\tif (!(file->f_mode & FMODE_READ))",
-              "ssize_t ret;\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif\n\tif (!(file->f_mode & FMODE_READ))")
-
-          # 4. fs/stat.c
+          # 3. fs/stat.c
           patch_once("fs/stat.c", "extern int ksu_handle_stat",
               "int vfs_statx(int dfd, const char __user *filename, int flags,",
               "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\nint vfs_statx(int dfd, const char __user *filename, int flags,")
@@ -74,7 +66,7 @@ jobs:
               "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
               "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |")
 
-          # 5. kernel/reboot.c
+          # 4. kernel/reboot.c
           patch_once("kernel/reboot.c", "extern int ksu_handle_sys_reboot",
               "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,",
               "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\nSYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,")
@@ -115,4 +107,4 @@ jobs:
         with:
           name: A137F-RKSU-FIXED
           path: A137F-RKSU-FIXED.zip
-        
+          
