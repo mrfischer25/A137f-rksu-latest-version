@@ -1,4 +1,4 @@
-name: Build A137F RKSU Final
+name: Build A137F RKSU AutoHook
 
 on:
   workflow_dispatch:
@@ -21,19 +21,6 @@ jobs:
           unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
           chmod +x scripts/extract-ikconfig
           ./scripts/extract-ikconfig ak3_work/Image > out/.config
-          echo "=== Verify vermagic in physwizz Image ==="
-          strings ak3_work/Image | grep "28701252" || true
-
-      - name: Spoof Stock Vendor Vermagic in include/linux/vermagic.h
-        run: |
-          cat << 'EOF' > include/linux/vermagic.h
-          #include <linux/build-salt.h>
-          #include <linux/module.h>
-
-          #define VERMAGIC_STRING "4.19.191-28701252-abA137FXXSCEZB1 SMP preempt mod_unload modversions aarch64"
-          EOF
-          # Allow module loading even if minor symbol CRCs shift from RKSU hooks
-          sed -i 's/return check_version(sechdrs, versindex, symname, mod, crc);/return 1;/g' kernel/module.c || true
 
       - name: Integrate Latest RKSU (rsuntk/KernelSU)
         run: |
@@ -42,55 +29,8 @@ jobs:
           git clone --depth=1 "https://${HOST}/${REPO}.git" KernelSU-src
           bash KernelSU-src/kernel/setup.sh
           rm -rf KernelSU-src
-          echo "=== RKSU Kconfig options ==="
-          cat drivers/kernelsu/Kconfig || cat KernelSU/Kconfig || true
 
-      - name: Apply Non-GKI Manual Hooks Patch
-        run: |
-          python3 - << 'EOF'
-          def patch_once(path, marker, target, replacement):
-              with open(path, "r") as f:
-                  content = f.read()
-              if marker in content:
-                  print(f"Already patched ({marker}): {path}")
-                  return
-              assert target in content, f"Target not found in {path}: {target}"
-              content = content.replace(target, replacement, 1)
-              with open(path, "w") as f:
-                  f.write(content)
-              print(f"Patched ({marker}): {path}")
-
-          # 1. fs/exec.c
-          patch_once("fs/exec.c", "ksu_handle_execveat",
-              "return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);",
-              "#ifdef CONFIG_KSU\n\textern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n\treturn do_execveat_common(AT_FDCWD, filename, argv, envp, 0);")
-
-          # 2. fs/open.c
-          patch_once("fs/open.c", "extern int ksu_handle_faccessat",
-              "long do_faccessat(int dfd, const char __user *filename, int mode)",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\nlong do_faccessat(int dfd, const char __user *filename, int mode)")
-          patch_once("fs/open.c", "ksu_handle_faccessat(&dfd",
-              "if (mode & ~S_IRWXO)",
-              "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\tif (mode & ~S_IRWXO)")
-
-          # 3. fs/stat.c
-          patch_once("fs/stat.c", "extern int ksu_handle_stat",
-              "int vfs_statx(int dfd, const char __user *filename, int flags,",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\nint vfs_statx(int dfd, const char __user *filename, int flags,")
-          patch_once("fs/stat.c", "ksu_handle_stat(&dfd",
-              "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
-              "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |")
-
-          # 4. kernel/reboot.c
-          patch_once("kernel/reboot.c", "extern int ksu_handle_sys_reboot",
-              "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\nSYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,")
-          patch_once("kernel/reboot.c", "ksu_handle_sys_reboot(magic1",
-              "int ret = 0;",
-              "int ret = 0;\n#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif")
-          EOF
-
-      - name: Force SELinux Permissive + Enable KSU + Compile
+      - name: Force SELinux Permissive + Enable Syscall-Table Hooks + Compile
         run: |
           sed -i 's/enforcing_setup(char \*str)/enforcing_setup(char *str)\n{\n\tselinux_enforcing_boot = 0;\n\treturn 1;\n}\nstatic int __init unused_enforcing_setup(char *str)/g' security/selinux/hooks.c || true
 
@@ -107,24 +47,25 @@ jobs:
             -d CONFIG_LOCALVERSION_AUTO \
             -d CONFIG_KPROBES \
             -e CONFIG_KSU \
-            -e CONFIG_KSU_MANUAL_HOOK \
-            -e CONFIG_KSU_HOOK_MODE_MANUAL
+            -e CONFIG_KSU_TAMPER_SYSCALL_TABLE \
+            -e CONFIG_KSU_HACK_ARM64_BRANCH_LINK \
+            -e CONFIG_KSU_LSM_SECURITY_HOOKS
 
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
-          echo "=== Active KSU Configs After olddefconfig ==="
-          grep -E "CONFIG_KSU|CONFIG_KPROBES|CONFIG_MODVERSIONS" $(pwd)/out/.config
+          echo "=== Active KSU Configs ==="
+          grep -E "CONFIG_KSU" $(pwd)/out/.config
           grep -q "CONFIG_KSU=y" $(pwd)/out/.config
+          grep -q "CONFIG_KSU_TAMPER_SYSCALL_TABLE=y" $(pwd)/out/.config
 
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y -j$(nproc --all)
 
       - name: Repack Into physwizz AnyKernel3 Zip
         run: |
           cp out/arch/arm64/boot/Image ak3_work/Image
-          cd ak3_work && zip -r9 ../A137F-RKSU-FINAL.zip *
+          cd ak3_work && zip -r9 ../A137F-RKSU-AUTOHOOK.zip *
 
       - name: Upload Flashable Kernel Zip
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-RKSU-FINAL
-          path: A137F-RKSU-FINAL.zip
-          
+          name: A137F-RKSU-AUTOHOOK
+          path: A137F-RKSU-AUTOHOOK.zip
