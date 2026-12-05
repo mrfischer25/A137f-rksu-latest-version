@@ -3,10 +3,6 @@ name: Build A137F U8 Kernel (RKSU + Permissive)
 on:
   workflow_dispatch:
     inputs:
-      branch:
-        description: "Branch/tag to build (e.g. U8 or main)"
-        required: false
-        default: ""
       use_kprobes:
         description: "Use KPROBES for RKSU (true) or manual hooks (false)"
         type: boolean
@@ -16,6 +12,7 @@ jobs:
   build:
     name: Compile A137F U8 Kernel
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
 
     env:
       ARCH: arm64
@@ -41,13 +38,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          ref: ${{ github.event.inputs.branch || github.ref }}
+          lfs: false
 
       - name: Download Toolchain (ZyC Clang 14 + GCC)
         run: |
           mkdir -p toolchain
           cd toolchain
-          # Clang 14 works reliably with Samsung 4.19 MTK trees without breaking old C/K&R code
           CLANG_URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest \
             | grep -o 'https://.*Clang-14.*\.tar\.gz' | head -n 1)
           if [ -z "$CLANG_URL" ]; then
@@ -69,7 +65,6 @@ jobs:
 
       - name: Detect Defconfig & Configure Kernel (Wi-Fi + Permissive SELinux + RKSU)
         run: |
-          # Auto-detect A137F / a13ve defconfig
           if [ -f "arch/arm64/configs/a13ve_defconfig" ]; then
             DEFCONFIG="a13ve_defconfig"
           elif [ -f "arch/arm64/configs/a13ve_00_defconfig" ]; then
@@ -87,7 +82,7 @@ jobs:
           echo "DEFCONFIG=$DEFCONFIG" >> $GITHUB_ENV
           CFG="arch/arm64/configs/$DEFCONFIG"
 
-          # 1. Remove Samsung ALWAYS_ENFORCE overrides in SELinux Makefile/source if present
+          # 1. Remove Samsung ALWAYS_ENFORCE overrides in SELinux Makefile if present
           if [ -f "security/selinux/Makefile" ]; then
             sed -i 's/-DCONFIG_ALWAYS_ENFORCE=true/-DCONFIG_ALWAYS_ENFORCE=false/g' security/selinux/Makefile
           fi
@@ -106,7 +101,7 @@ jobs:
             --enable MODULE_UNLOAD \
             --enable CFG80211
 
-          # 4. RKSU (rsuntk/KernelSU) & OverlayFS for modules
+          # 4. RKSU (rksuorg/KernelSU) & OverlayFS for modules
           ./scripts/config --file "$CFG" \
             --enable KSU \
             --enable OVERLAY_FS \
@@ -140,17 +135,13 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-            KCFLAGS="-Wno-error=strict-prototypes -Wno-error=unused-function -Wno-error=int-conversion"
+            KCFLAGS="-Wno-error -Wno-error=unused-but-set-variable -Wno-error=strict-prototypes -Wno-error=unused-function -Wno-error=int-conversion"
             LOCALVERSION=""
           )
 
-          # Generate .config
           make -j$(nproc --all) "${MAKE_ARGS[@]}" "$DEFCONFIG"
-
-          # Build kernel image + DTBs + loadable modules (including MTK Wi-Fi gen4m if =m)
           make -j$(nproc --all) "${MAKE_ARGS[@]}" Image.gz dtbs modules
 
-          # Stage modules so any newly compiled .ko (e.g. wlan_drv_gen4m.ko) are captured
           mkdir -p "$OUT_DIR/modules_staged"
           make -j$(nproc --all) "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$OUT_DIR/modules_staged" modules_install
 
@@ -159,14 +150,12 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
           rm -rf AnyKernel3/.git AnyKernel3/modules/system/lib/modules/placeholder
 
-          # Configure AnyKernel3 for SM-A137F (a13ve)
           sed -i 's/do\.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
           sed -i 's/device\.name1=.*/device.name1=a13ve/g' AnyKernel3/anykernel.sh
           sed -i 's/device\.name2=.*/device.name2=a137f/g' AnyKernel3/anykernel.sh
           sed -i 's|BLOCK=.*|BLOCK=/dev/block/by-name/boot;|g' AnyKernel3/anykernel.sh
           sed -i 's/IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=0;/g' AnyKernel3/anykernel.sh
 
-          # Copy kernel image (prefer Image.gz-dtb if generated, fallback to Image.gz)
           if [ -f "$OUT_DIR/arch/arm64/boot/Image.gz-dtb" ]; then
             cp "$OUT_DIR/arch/arm64/boot/Image.gz-dtb" AnyKernel3/
           elif [ -f "$OUT_DIR/arch/arm64/boot/Image.gz" ]; then
@@ -175,9 +164,10 @@ jobs:
             cp "$OUT_DIR/arch/arm64/boot/Image" AnyKernel3/
           fi
 
-          # Include compiled .ko modules (such as wlan_drv_gen4m.ko) if any were built
-          mkdir -p AnyKernel3/modules/vendor/lib/modules
-          find "$OUT_DIR/modules_staged" -name "*.ko" -exec cp {} AnyKernel3/modules/vendor/lib/modules/ \;
+          if [ -n "$(find "$OUT_DIR/modules_staged" -name '*.ko' -print -quit)" ]; then
+            mkdir -p AnyKernel3/modules/vendor/lib/modules
+            find "$OUT_DIR/modules_staged" -name "*.ko" -exec cp {} AnyKernel3/modules/vendor/lib/modules/ \;
+          fi
 
           ZIP_NAME="A137F-U8-RKSU-Permissive-$(date +%Y%m%d-%H%M).zip"
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
