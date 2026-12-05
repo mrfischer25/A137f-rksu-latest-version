@@ -57,9 +57,15 @@ jobs:
           tar -xzf clang.tar.gz
           rm -f clang.tar.gz
 
-      - name: Integrate RKSU (rsuntk/KernelSU)
+      - name: Integrate RKSU (rksuorg/KernelSU)
         run: |
-          curl -LSs "https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh" | bash -s main
+          if curl -fsSL "https://raw.githubusercontent.com/rksuorg/KernelSU/main/kernel/setup.sh" -o ksu_setup.sh; then
+            bash ksu_setup.sh main
+            rm -f ksu_setup.sh
+          else
+            echo "Failed to download RKSU setup.sh"
+            exit 1
+          fi
 
       - name: Detect Defconfig & Configure Kernel (Wi-Fi + Permissive SELinux + RKSU)
         run: |
