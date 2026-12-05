@@ -1,4 +1,4 @@
-name: Build A137F RKSU Exact Clone
+name: Build A137F RKSU Final
 
 on:
   workflow_dispatch:
@@ -21,6 +21,19 @@ jobs:
           unzip -q physwizz_A137f-U-u8-rksu-kernel.zip -d ak3_work/
           chmod +x scripts/extract-ikconfig
           ./scripts/extract-ikconfig ak3_work/Image > out/.config
+          echo "=== Verify vermagic in physwizz Image ==="
+          strings ak3_work/Image | grep "28701252" || true
+
+      - name: Spoof Stock Vendor Vermagic in include/linux/vermagic.h
+        run: |
+          cat << 'EOF' > include/linux/vermagic.h
+          #include <linux/build-salt.h>
+          #include <linux/module.h>
+
+          #define VERMAGIC_STRING "4.19.191-28701252-abA137FXXSCEZB1 SMP preempt mod_unload modversions aarch64"
+          EOF
+          # Allow module loading even if minor symbol CRCs shift from RKSU hooks
+          sed -i 's/return check_version(sechdrs, versindex, symname, mod, crc);/return 1;/g' kernel/module.c || true
 
       - name: Integrate Latest RKSU (rsuntk/KernelSU)
         run: |
@@ -29,6 +42,8 @@ jobs:
           git clone --depth=1 "https://${HOST}/${REPO}.git" KernelSU-src
           bash KernelSU-src/kernel/setup.sh
           rm -rf KernelSU-src
+          echo "=== RKSU Kconfig options ==="
+          cat drivers/kernelsu/Kconfig || cat KernelSU/Kconfig || true
 
       - name: Apply Non-GKI Manual Hooks Patch
         run: |
@@ -75,7 +90,7 @@ jobs:
               "int ret = 0;\n#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif")
           EOF
 
-      - name: Force SELinux Permissive + Sync Config
+      - name: Force SELinux Permissive + Enable KSU + Compile
         run: |
           sed -i 's/enforcing_setup(char \*str)/enforcing_setup(char *str)\n{\n\tselinux_enforcing_boot = 0;\n\treturn 1;\n}\nstatic int __init unused_enforcing_setup(char *str)/g' security/selinux/hooks.c || true
 
@@ -92,19 +107,24 @@ jobs:
             -d CONFIG_LOCALVERSION_AUTO \
             -d CONFIG_KPROBES \
             -e CONFIG_KSU \
-            -e CONFIG_KSU_MANUAL_HOOK
+            -e CONFIG_KSU_MANUAL_HOOK \
+            -e CONFIG_KSU_HOOK_MODE_MANUAL
 
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
+          echo "=== Active KSU Configs After olddefconfig ==="
+          grep -E "CONFIG_KSU|CONFIG_KPROBES|CONFIG_MODVERSIONS" $(pwd)/out/.config
+          grep -q "CONFIG_KSU=y" $(pwd)/out/.config
+
           make -C $(pwd) O=$(pwd)/out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y -j$(nproc --all)
 
       - name: Repack Into physwizz AnyKernel3 Zip
         run: |
           cp out/arch/arm64/boot/Image ak3_work/Image
-          cd ak3_work && zip -r9 ../A137F-RKSU-FIXED.zip *
+          cd ak3_work && zip -r9 ../A137F-RKSU-FINAL.zip *
 
       - name: Upload Flashable Kernel Zip
         uses: actions/upload-artifact@v4
         with:
-          name: A137F-RKSU-FIXED
-          path: A137F-RKSU-FIXED.zip
+          name: A137F-RKSU-FINAL
+          path: A137F-RKSU-FINAL.zip
           
